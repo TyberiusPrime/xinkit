@@ -1,4 +1,5 @@
-from .nixr import Cran, GitHub, NixRError, Override, Package, Url, nixR
+from ._checks import XinkitError
+from .nixr import NixR, ROverride, RPackage, fetch_bioc, fetch_cran
 from .uv2nix import PythonOverride, UV2Nix, fetch_pypi
 
-__all__ = ["Cran", "GitHub", "NixRError", "Override", "Package", "PythonOverride", "UV2Nix", "Url", "fetch_pypi", "nixR"]
+__all__ = ["NixR", "PythonOverride", "ROverride", "RPackage", "UV2Nix", "XinkitError", "fetch_bioc", "fetch_cran", "fetch_pypi"]
