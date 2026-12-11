@@ -81,20 +81,20 @@ from typing import Literal
 
 import xin
 
+from . import _checks
+
 # The functions that check arguments set `__tracebackhide__`: their errors are about the
 # caller's arguments, so tracebacks show the caller's line, not this module. 
 
 NIXR = xin.flake("nixR", "github:tyberiusprime/nixR/94fda5e19eb5dc63d6feed815946029ea187c847")
 
 
-class NixRError(ValueError):
-    pass
+class NixRError(_checks.XinkitError):
+    """A mistake in nixR's arguments."""
 
 
 # ---------------------------------------------------------------- checks
 
-_DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
-_DAYS = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 # R: letters, digits and dots, starting with a letter, at least two characters (no `_`:
 # nixR keys packages by `<name>_<version>`).
 _PKG = re.compile(r"[A-Za-z][A-Za-z0-9.]*[A-Za-z0-9]")
@@ -108,13 +108,7 @@ _SHA256 = re.compile(
 
 def _date(d: str) -> str:
     __tracebackhide__ = True
-    m = _DATE.fullmatch(d)
-    if not m:
-        raise NixRError(f"date {d!r}: want YYYY-MM-DD")
-    y, mo, day = (int(x) for x in m.groups())
-    if not 1 <= mo <= 12 or not 1 <= day <= _DAYS[mo - 1] or (mo == 2 and day == 29 and (y % 4 or (y % 100 == 0 and y % 400))):
-        raise NixRError(f"date {d!r}: no such day")
-    return d
+    return _checks.date(d, "date")
 
 
 def _pkg(name: str, what: str = "package") -> str:

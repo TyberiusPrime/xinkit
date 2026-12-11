@@ -56,6 +56,8 @@ from typing import TypedDict, overload
 
 import xin
 
+from . import _checks
+
 # The libraries' default revisions on GitHub, fetched once (pinned in xin.lock).
 UV2NIX = "c361746c7d630d98b972378290547c8d35542a7a"  # pyproject-nix/uv2nix
 PYPROJECT_NIX = "d43f0e74444c1f266c640fc49ce6ce6fb69d33c3"  # pyproject-nix/pyproject.nix
@@ -91,8 +93,6 @@ class PythonOverride(TypedDict, total=False):
     attrs: Mapping[str, xin.NixValue]
 
 
-_OVERRIDE_KEYS = ("source", "patch", "build_systems", "attrs")
-_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def fetch_pypi(name: str, version: str, *, filename: str | None = None) -> xin.Node:
@@ -103,39 +103,28 @@ def fetch_pypi(name: str, version: str, *, filename: str | None = None) -> xin.N
     The file is `<name>-<version>.tar.gz`, `name` as given. Newer sdists spell the name
     normalized (`Foo.Bar` as `foo_bar`): if the download is missing, give `filename=` as
     PyPI's file list for that version shows it."""
+    __tracebackhide__ = True
     filename = filename or f"{name}-{version}.tar.gz"
     if not filename.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")):
-        raise xin.XinError(f"fetch_pypi({name!r}, {version!r}): {filename} isn't a tar archive (zip sdists aren't supported yet)")
+        raise _checks.XinkitError(f"fetch_pypi({name!r}, {version!r}): {filename} isn't a tar archive (zip sdists aren't supported yet)")
     if "/" in filename:
-        raise xin.XinError(f"fetch_pypi({name!r}, {version!r}): filename is a file name, not {filename!r}")
+        raise _checks.XinkitError(f"fetch_pypi({name!r}, {version!r}): filename is a file name, not {filename!r}")
     url = f"https://files.pythonhosted.org/packages/source/{name[0]}/{name}/{filename}"
     return xin.fetch(f"/src/pypi/{_normalize(name)}/{version}", url=url, unpack="tar", strip=1)
 
 
 def _override(package: str, o: Mapping[str, object]) -> PythonOverride:
-    """`o` checked, with `build_systems` as a list of normalized names."""
-    what = f"UV2Nix overrides[{package!r}]"
-    if not isinstance(o, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
-        raise xin.XinError(f"{what}: a dict of {', '.join(_OVERRIDE_KEYS)}, not {type(o).__name__}")
-    if bad := [k for k in o if k not in _OVERRIDE_KEYS]:
-        raise xin.XinError(f"{what}: unknown {', '.join(map(repr, bad))}; it takes {', '.join(_OVERRIDE_KEYS)}")
-    out: dict[str, object] = dict(o)
-    if "source" in o and not isinstance(o["source"], xin.Node):
-        raise xin.XinError(f"{what}: source is a node (xin.fetch, xin.ingest, …), not {type(o['source']).__name__}")
-    if "patch" in o and not isinstance(o["patch"], (str, Template)):
-        raise xin.XinError(f"{what}: patch is a shell script (str or t-string)")
-    if "build_systems" in o:
-        b = o["build_systems"]
-        out["build_systems"] = [_normalize(x) for x in ([b] if isinstance(b, str) else b)]  # pyright: ignore[reportGeneralTypeIssues]
-    if "attrs" in o:
-        a = o["attrs"]
-        if not isinstance(a, Mapping) or not all(
-            isinstance(k, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_'-]*", k) for k in a  # pyright: ignore[reportUnknownVariableType]
-        ):
-            raise xin.XinError(f"{what}: attrs is a dict of Nix attribute names to values")
-        out["attrs"] = dict(a)  # pyright: ignore[reportUnknownArgumentType]  # a copy: the caller's dict stays theirs
-    if "patch" in o and "source" not in o:
-        raise xin.XinError(f"{what}: a patch is for a source; packages from PyPI are fixed with attrs")
+    """`o` checked and copied, with `build_systems` as normalized names."""
+    __tracebackhide__ = True
+    what = f"overrides[{package!r}]"
+    out = _checks.record(o, what, {
+        "source": _checks.node,
+        "patch": _checks.script,
+        "build_systems": lambda v, w: _checks.names(v, w, lambda s, _: _normalize(s)),
+        "attrs": _checks.nix_attrs,
+    })
+    if "patch" in out and "source" not in out:
+        raise _checks.XinkitError(f"{what}: a patch is for a source; packages from PyPI are fixed with attrs")
     return out  # pyright: ignore[reportReturnType]
 
 
@@ -172,6 +161,14 @@ _REPOS = {
 }
 
 
+def _requirement(r: str, what: str) -> str:
+    """A requirement string (PEP 508), roughly: a package name first."""
+    __tracebackhide__ = True
+    if not re.match(r"\s*[A-Za-z0-9]", r):
+        raise _checks.XinkitError(f"{what}: {r!r} is not a requirement (`pandas`, `scipy>=1.14`, `dppd==0.23`)")
+    return r
+
+
 def _normalize(package: str) -> str:
     """The name uv2nix knows a package by (PEP 503): `Foo_Bar` is `foo-bar`."""
     return re.sub(r"[-_.]+", "-", package).lower()
@@ -206,8 +203,11 @@ class UV2Nix:
     """Environment variables for `uv lock`: `lock_env`."""
 
     def __post_init__(self) -> None:
+        __tracebackhide__ = True
         if self.prefer not in ("wheel", "sdist"):
-            raise xin.XinError(f"UV2Nix: prefer is 'wheel' or 'sdist', not {self.prefer!r}")
+            raise _checks.XinkitError(f"UV2Nix: prefer is 'wheel' or 'sdist', not {self.prefer!r}")
+        if not re.fullmatch(r"python3\d*|pypy3\d*", self.python):
+            raise _checks.XinkitError(f"UV2Nix: python is a nixpkgs attribute (python3, python312, …), not {self.python!r}")
         # Checked, names normalized, copied: the caller's dicts stay theirs.
         object.__setattr__(self, "overrides", {_normalize(k): _override(k, v) for k, v in self.overrides.items()})
 
@@ -223,9 +223,12 @@ class UV2Nix:
         """With a dict: a new builder with these packages' overrides set (replacing what they
         had; see `PythonOverride`). With a package name: a copy of its override, `{}` if none.
         Together, to change one package: `py.override({"dppd": py.override("dppd") | {…}})`."""
+        __tracebackhide__ = True
         if isinstance(arg, str):
             o = self.overrides.get(_normalize(arg), {})
             return _override(arg, o)  # a copy (attrs and build_systems too)
+        if not isinstance(arg, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise _checks.XinkitError(f"override: a package name, or a dict of package name to its override, not {type(arg).__name__}")
         return dataclasses.replace(self, overrides={**self.overrides, **{_normalize(k): v for k, v in arg.items()}})
 
     def lock_env(self, **variables: str) -> UV2Nix:
@@ -298,12 +301,12 @@ class UV2Nix:
         The environment is the job `<name>/env` (default `uv2nix/<date>/env`): give a name for
         a second environment of the same date. The lock it is made from is shared by every
         environment with the same date, packages, newer, Python, sources and lock_env."""
-        if isinstance(packages, str):
-            packages = [packages]
-        for d in [date, *(newer or {}).values()]:
-            if not (isinstance(d, str) and _DATE.fullmatch(d)):  # pyright: ignore[reportUnnecessaryIsInstance]
-                raise xin.XinError(f"UV2Nix.env: a date is YYYY-MM-DD, not {d!r}")
-        newer = {_normalize(p): d for p, d in (newer or {}).items()}
+        __tracebackhide__ = True
+        _checks.date(date, "env: date")
+        packages = _checks.names(packages, "env: packages", _requirement)
+        if not isinstance(newer or {}, Mapping):
+            raise _checks.XinkitError(f"env: newer is a dict of package name to date, not {type(newer).__name__}")
+        newer = {_normalize(p): _checks.date(d, f"env: newer[{p!r}]") for p, d in (newer or {}).items()}
         # Tools that don't depend on the date: shared by every environment.
         interpreter = xin.nix(f"/uv2nix/tools/{self.python}", flake=self.nixpkgs, attr=self.python)
         uv = xin.nix("/uv2nix/tools/uv", flake=self.nixpkgs, attr="uv")
