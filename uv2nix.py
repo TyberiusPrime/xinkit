@@ -132,10 +132,9 @@ def _override(package: str, o: Mapping[str, object]) -> PythonOverride:
 # nixpkgs' Python, with the overlays in the order anysnake2 uses: build systems, the lock,
 # the hammer collection, then this builder's own (`overlays pkgs`: build systems, overrides).
 ENV_EXPR = """
-{ nixpkgs, pyproject_nix, uv2nix, build_system_pkgs, workspace, hammer ? null,
-  python, source, overlays, system }:
+{ pkgs, pyproject_nix, uv2nix, build_system_pkgs, workspace, hammer ? null,
+  python, source, overlays }:
 let
-  pkgs = import nixpkgs { inherit system; };
   inherit (pkgs) lib;
   pyproject = import pyproject_nix { inherit lib; };
   uv = { lib = import "${uv2nix}/lib" { inherit lib; pyproject-nix = pyproject; }; };
@@ -187,7 +186,9 @@ class UV2Nix:
     """How environments are made: nixpkgs, its Python attribute ("python3", "python312", …),
     wheels or sdists, the libraries, and per-package fixes. Methods return a new builder."""
 
-    nixpkgs: xin.Flake
+    nixpkgs: xin.Flake | xin.Packages
+    """The package set: a flake (`xin.flake("nixpkgs", …)`), or one configured with its
+    `with_` (config, overlays): the environment is built on it."""
     python: str = "python3"
     prefer: str = "wheel"
     """"wheel" (prebuilt where there is one) or "sdist" (built from source)."""
@@ -204,6 +205,10 @@ class UV2Nix:
 
     def __post_init__(self) -> None:
         __tracebackhide__ = True
+        if not isinstance(self.nixpkgs, (xin.Flake, xin.Packages)):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise _checks.XinkitError(
+                f"UV2Nix: nixpkgs is a flake (xin.flake(\"nixpkgs\", …)) or its .with_(…), not {type(self.nixpkgs).__name__}"
+            )
         if self.prefer not in ("wheel", "sdist"):
             raise _checks.XinkitError(f"UV2Nix: prefer is 'wheel' or 'sdist', not {self.prefer!r}")
         if not re.fullmatch(r"python3\d*|pypy3\d*", self.python):
@@ -307,14 +312,12 @@ class UV2Nix:
         if not isinstance(newer or {}, Mapping):
             raise _checks.XinkitError(f"env: newer is a dict of package name to date, not {type(newer).__name__}")
         newer = {_normalize(p): _checks.date(d, f"env: newer[{p!r}]") for p, d in (newer or {}).items()}
-        # Tools that don't depend on the date: shared by every environment.
-        interpreter = xin.nix(f"/uv2nix/tools/{self.python}", flake=self.nixpkgs, attr=self.python)
-        uv = xin.nix("/uv2nix/tools/uv", flake=self.nixpkgs, attr="uv")
-        base = xin.nix(
-            "/uv2nix/tools/base",
-            flake=self.nixpkgs,
-            expr='pkgs: pkgs.buildEnv { name = "base"; paths = [ pkgs.bash pkgs.coreutils ]; }',
-        )
+        # Tools that don't depend on the date: shared by every environment, whatever the set's
+        # config (the lock needs only a Python of the version; the environment gets the set's).
+        flake = self.nixpkgs.flake if isinstance(self.nixpkgs, xin.Packages) else self.nixpkgs
+        interpreter = flake.pkg(self.python, id=f"/uv2nix/tools/{self.python}")
+        uv = flake.pkg("uv", id="/uv2nix/tools/uv")
+        base = flake.expr("/uv2nix/tools/base", 'pkgs: pkgs.buildEnv { name = "base"; paths = [ pkgs.bash pkgs.coreutils ]; }')
         sh = xin.with_base(base)
         # The lock depends on the date, the packages, the Python and the lock's own settings, not
         # on the fixes: environments that differ only in fixes share it.
@@ -377,14 +380,13 @@ class UV2Nix:
             )
         with xin.under(name or f"uv2nix/{date}"):
             inputs = {
-                "nixpkgs": xin.nix("/src/nixpkgs", flake=self.nixpkgs, expr="_: f.outPath"),
                 **{f: self._source(f) for f in ("pyproject_nix", "uv2nix", "build_system_pkgs")},
                 "workspace": lock,
             }
             if self.hammer is not None:
                 inputs["hammer"] = self._source("hammer")
-            # ENV_EXPR is Nix code (a t-string value goes in as written); the settings are
-            # passed next to the inputs.
+            # ENV_EXPR is Nix code (a t-string value goes in as written), over the package set;
+            # the settings are passed next to the inputs.
             settings = t"{{ python = {self.python}; source = {self.prefer}; overlays = {self._overlays()}; }}"
-            return xin.nix("env", expr=t"args: {Template(ENV_EXPR)} (args // {settings})", inputs=inputs)
+            return self.nixpkgs.expr("env", t"pkgs: {Template(ENV_EXPR)} (inputs // {{ inherit pkgs; }} // {settings})", inputs=inputs)
 
