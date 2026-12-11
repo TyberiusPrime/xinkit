@@ -1,0 +1,19 @@
+[project]
+name = "xinkit"
+version = "0"
+requires-python = ">=3.14"
+
+# The `xin` stubs come from a project that ran xin (`.xin/py`); here: the dev project.
+[tool.ty.environment]
+extra-paths = ["../xin/dev/.xin/py"]
+python-version = "3.14"
+
+[tool.pyright]
+extraPaths = ["../xin/dev/.xin/py"]
+pythonVersion = "3.14"
+
+[tool.ruff]
+target-version = "py314"
+
+[tool.ruff.lint]
+extend-select = ["ISC001", "ISC002", "B023"]
