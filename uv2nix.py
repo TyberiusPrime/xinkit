@@ -1,6 +1,6 @@
 """Python environments from a package list and a date, via uv and uv2nix.
 
-    py = UV2Nix(NIXPKGS)
+    py = UV2Nix(NIXPKGS, hash_seed=0)
     env = await py.env("2025-10-30", ["pandas", "scipy>=1.14"])
     python = sh.builder(env, "bin/python3")
 
@@ -8,10 +8,16 @@ uv resolves the packages as of `date` (`uv lock --exclude-newer`, a netbuild pin
 xin.lock by its output); uv2nix turns the lock into a virtualenv in a pure Nix expression,
 with nixpkgs' Python. Same date and packages: same lock, same environment.
 
+`hash_seed` is required: the environment's `python` runs with PYTHONHASHSEED set to it.
+Python otherwise picks a random seed per process, and the order of a set of strings (or
+anything iterated in hash order) changes from run to run, and so would a result written in that
+order. Any number from 0 to 4294967295 does; it is part of the recipe, so another seed is
+another environment and rebuilds what uses it.
+
 A `UV2Nix` says how environments are made; each method returns a new one, so a configured
 builder can be shared and refined. What a package needs is said in one place, its override:
 
-    py = UV2Nix(NIXPKGS, python="python312", overrides={
+    py = UV2Nix(NIXPKGS, hash_seed=0, python="python312", overrides={
         "dppd": {
             "source": xin.fetch("src/dppd", git="https://github.com/TyberiusPrime/dppd", rev="d16b…"),
             "patch": "rm t.txt",                 # before uv locks it
@@ -133,7 +139,7 @@ def _override(package: str, o: Mapping[str, object]) -> PythonOverride:
 # the hammer collection, then this builder's own (`overlays pkgs`: build systems, overrides).
 ENV_EXPR = """
 { pkgs, pyproject_nix, uv2nix, build_system_pkgs, workspace, hammer ? null,
-  python, source, overlays }:
+  python, source, overlays, hash_seed }:
 let
   inherit (pkgs) lib;
   pyproject = import pyproject_nix { inherit lib; };
@@ -149,7 +155,28 @@ let
       [ build-systems.overlays.${source} (ws.mkPyprojectOverlay { sourcePreference = source; }) ]
       ++ hammered ++ overlays pkgs));
 in
-pythonSet.mkVirtualEnv "python-env" ws.deps.default
+# Every name of the interpreter (python, python3, python3.X) becomes a script that sets the
+# hash seed: the venv's own scripts start it by its path, and so does sys.executable. The binary
+# itself, if the venv has a copy, moves aside. `exec -a` keeps the name as argv[0], so Python
+# still finds pyvenv.cfg next to it.
+(pythonSet.mkVirtualEnv "python-env" ws.deps.default).overrideAttrs (old: {
+  postInstall = (old.postInstall or "") + ''
+    real=$(readlink -f $out/bin/python)
+    names=""
+    for f in $out/bin/*; do
+      if [ "$(readlink -f "$f")" = "$real" ]; then names="$names $(basename "$f")"; fi
+    done
+    target=$real
+    case "$real" in
+      $out/*) target=$out/bin/.$(basename "$real")-wrapped; mv "$real" "$target" ;;
+    esac
+    for n in $names; do
+      rm -f "$out/bin/$n"
+      printf '#!%s\\nexport PYTHONHASHSEED=%s\\nexec -a "$0" %s "$@"\\n' ${pkgs.runtimeShell} ${toString hash_seed} "$target" > "$out/bin/$n"
+      chmod +x "$out/bin/$n"
+    done
+  '';
+})
 """
 
 _REPOS = {
@@ -202,6 +229,9 @@ class UV2Nix:
     Read one with `override("dppd")`; the builder keeps a checked copy."""
     lock_vars: tuple[tuple[str, str], ...] = ()
     """Environment variables for `uv lock`: `lock_env`."""
+    hash_seed: int | None = dataclasses.field(default=None, kw_only=True)
+    """PYTHONHASHSEED for the environment's `python` (0 to 4294967295; required): without one,
+    Python picks a random seed per process, and anything in hash order changes between runs."""
 
     def __post_init__(self) -> None:
         __tracebackhide__ = True
@@ -211,6 +241,17 @@ class UV2Nix:
             )
         if self.prefer not in ("wheel", "sdist"):
             raise _checks.XinkitError(f"UV2Nix: prefer is 'wheel' or 'sdist', not {self.prefer!r}")
+        if self.hash_seed is None:
+            raise _checks.XinkitError(
+                "UV2Nix: give a hash_seed (UV2Nix(…, hash_seed=0)): the environment's python runs with "
+                + "PYTHONHASHSEED set to it. Without one Python picks a random seed per process, and "
+                + "results that depend on the order of a set or dict of strings change from run to run"
+            )
+        if isinstance(self.hash_seed, bool) or not isinstance(self.hash_seed, int) or not 0 <= self.hash_seed <= 4294967295:  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise _checks.XinkitError(
+                "UV2Nix: hash_seed is a number from 0 to 4294967295 (PYTHONHASHSEED; any one, it just "
+                + f"has to stay the same), not {self.hash_seed!r}"
+            )
         if not re.fullmatch(r"python3\d*|pypy3\d*", self.python):
             raise _checks.XinkitError(f"UV2Nix: python is a nixpkgs attribute (python3, python312, …), not {self.python!r}")
         # Checked, names normalized, copied: the caller's dicts stay theirs.
@@ -387,6 +428,6 @@ class UV2Nix:
                 inputs["hammer"] = self._source("hammer")
             # ENV_EXPR is Nix code (a t-string value goes in as written), over the package set;
             # the settings are passed next to the inputs.
-            settings = t"{{ python = {self.python}; source = {self.prefer}; overlays = {self._overlays()}; }}"
+            settings = t"{{ python = {self.python}; source = {self.prefer}; overlays = {self._overlays()}; hash_seed = {self.hash_seed}; }}"
             return self.nixpkgs.expr("env", t"pkgs: {Template(ENV_EXPR)} (inputs // {{ inherit pkgs; }} // {settings})", inputs=inputs)
 
