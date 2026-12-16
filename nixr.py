@@ -60,11 +60,12 @@ import dataclasses
 import re
 from collections.abc import Mapping, Sequence
 from string.templatelib import Template
-from typing import Any, Literal, TypedDict, overload
+from typing import Any, Literal, Self, TypedDict, overload
 
 import xin
 
 from . import _checks
+from ._env import Env
 
 NIXR = xin.flake("nixR", "github:tyberiusprime/nixR/94fda5e19eb5dc63d6feed815946029ea187c847")
 
@@ -202,6 +203,28 @@ def _input(name: str) -> str:
     return "src_" + name.replace(".", "_")
 
 
+class REnv(Env):
+    """An R environment from `NixR.env`: its node, with the date, the packages (or `"cran"`,
+    `"bioc_software"`) and the builder. `await env.adjust(add=[…], remove=[…], name=…)` for a
+    variant."""
+
+    __slots__ = ("maker",)
+    maker: NixR
+    """The builder that made it."""
+
+    def __init__(self, id: str, date: str, packages: tuple[str, ...] | str, maker: NixR) -> None:
+        super().__init__(id, date, packages)
+        object.__setattr__(self, "maker", maker)
+
+    def _check(self, packages: object, what: str) -> list[str]:
+        __tracebackhide__ = True
+        return _pkgs(packages, what)
+
+    async def _remake(self, packages: list[str], removed: set[str], name: str) -> Self:
+        __tracebackhide__ = True
+        return await self.maker.env(self.date, packages, name=name)  # pyright: ignore[reportReturnType]
+
+
 @dataclasses.dataclass(frozen=True)
 class NixR:
     """How R environments are made: nixR's flake, its nixpkgs, and per-package changes and
@@ -249,10 +272,13 @@ class NixR:
 
     async def env(
         self, date: str, packages: str | Sequence[str] | Literal["cran", "bioc_software"], *, name: str | None = None
-    ) -> xin.Node:
+    ) -> REnv:
         """R and `packages` as CRAN and Bioconductor had them on `date`: a nix node (its `bin/R`,
         `bin/Rscript`), the job `name` (default `nixR/<date>`). `"cran"` / `"bioc_software"`
-        for all of the repository (big)."""
+        for all of the repository (big).
+
+        The node is an `REnv`: it keeps the date, the packages and this builder, and
+        `await env.adjust(add=[…], remove=[…], name=…)` makes a variant."""
         __tracebackhide__ = True
         _checks.date(date, "env: date")
         names: str | list[str] = packages if packages in ("cran", "bioc_software") else _pkgs(packages, "env: packages")  # pyright: ignore[reportAssignmentType]
@@ -296,4 +322,5 @@ class NixR:
             assert m
             args["nix_pkgs_pkgs"] = t"f.nix-pkgs.{f'{int(m[1])}.{int(m[2])}'}"  # nixR's keys: "25.5", "21.11"
 
-        return xin.nix(name or f"nixR/{date}", flake=self.flake, expr=t"_: f.R_by_date {args}", inputs=inputs or None)
+        node = xin.nix(name or f"nixR/{date}", flake=self.flake, expr=t"_: f.R_by_date {args}", inputs=inputs or None)
+        return REnv(node.id, date, names if isinstance(names, str) else tuple(names), self)

@@ -58,11 +58,12 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from string.templatelib import Interpolation, Template
-from typing import TypedDict, overload
+from typing import Self, TypedDict, overload
 
 import xin
 
 from . import _checks
+from ._env import Env
 
 # The libraries' default revisions on GitHub, fetched once (pinned in xin.lock).
 UV2NIX = "c361746c7d630d98b972378290547c8d35542a7a"  # pyproject-nix/uv2nix
@@ -198,6 +199,41 @@ def _requirement(r: str, what: str) -> str:
 def _normalize(package: str) -> str:
     """The name uv2nix knows a package by (PEP 503): `Foo_Bar` is `foo-bar`."""
     return re.sub(r"[-_.]+", "-", package).lower()
+
+
+def _name(requirement: str) -> str:
+    """The package a requirement is for, normalized: `SciPy>=1.14` is `scipy`."""
+    m = re.match(r"[A-Za-z0-9._-]+", requirement.strip())
+    assert m  # (`_requirement` checked it)
+    return _normalize(m.group(0))
+
+
+class PyEnv(Env):
+    """A Python environment from `UV2Nix.env`: its node, with the date, the requirements,
+    `newer` and the builder. `await env.adjust(add=[…], remove=[…], name=…)` for a variant."""
+
+    __slots__ = ("maker", "newer")
+    maker: UV2Nix
+    """The builder that made it."""
+    newer: Mapping[str, str]
+    """`env`'s `newer`: package → its own date."""
+
+    def __init__(self, id: str, date: str, packages: tuple[str, ...], newer: Mapping[str, str], maker: UV2Nix) -> None:
+        super().__init__(id, date, packages)
+        object.__setattr__(self, "newer", dict(newer))
+        object.__setattr__(self, "maker", maker)
+
+    def _key(self, package: str) -> str:
+        return _name(package)
+
+    def _check(self, packages: object, what: str) -> list[str]:
+        __tracebackhide__ = True
+        return _checks.names(packages, what, _requirement)
+
+    async def _remake(self, packages: list[str], removed: set[str], name: str) -> Self:
+        __tracebackhide__ = True
+        newer = {p: d for p, d in self.newer.items() if p not in removed}
+        return await self.maker.env(self.date, packages, newer=newer, name=name)  # pyright: ignore[reportReturnType]
 
 
 def _join(parts: list[str | Template]) -> Template:
@@ -336,7 +372,7 @@ class UV2Nix:
         *,
         newer: Mapping[str, str] | None = None,
         name: str | None = None,
-    ) -> xin.Node:
+    ) -> PyEnv:
         """A virtualenv with `packages` (requirement strings; one may be given as a str) as uv
         resolves them on `date` (YYYY-MM-DD).
 
@@ -365,7 +401,7 @@ class UV2Nix:
         with xin.under(f"/uv2nix/lock/{date}/{self.python}-{self._lock_key(packages, newer)}"):
             version = await interpreter.version
             major_minor = ".".join(version.split(".")[:2])
-            named = {_normalize(m.group(0)) for r in packages if (m := re.match(r"[A-Za-z0-9._-]+", r.strip()))}
+            named = {_name(r) for r in packages}
             sources = self.sources()
             deps = packages + [p for p in sources if p not in named]
             uv_sources = "".join(f'"{p}" = {{ path = "vendor/{p}" }}\n' for p in sources)
@@ -429,5 +465,6 @@ class UV2Nix:
             # ENV_EXPR is Nix code (a t-string value goes in as written), over the package set;
             # the settings are passed next to the inputs.
             settings = t"{{ python = {self.python}; source = {self.prefer}; overlays = {self._overlays()}; hash_seed = {self.hash_seed}; }}"
-            return self.nixpkgs.expr("env", t"pkgs: {Template(ENV_EXPR)} (inputs // {{ inherit pkgs; }} // {settings})", inputs=inputs)
+            node = self.nixpkgs.expr("env", t"pkgs: {Template(ENV_EXPR)} (inputs // {{ inherit pkgs; }} // {settings})", inputs=inputs)
+            return PyEnv(node.id, date, tuple(packages), newer, self)
 
