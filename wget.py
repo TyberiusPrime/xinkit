@@ -75,6 +75,7 @@ def fetch_wget(
     strip: int = 0,
     wget_args: Sequence[str] = (),
     oh: str | None = None,
+    hosts: str | None = None
 ) -> xin.Node:
     """A download with nixpkgs' wget: the job `id`, a netbuild pinned in xin.lock on first run.
 
@@ -135,4 +136,4 @@ def fetch_wget(
         + f"  echo 'fetch_wget: no URL downloaded ({len(urls)} tried; wget says why above)' >&2\n  exit 1\nfi\n"
         + place
     )
-    return xin.with_base(base).netbuild(id, script=script, oh=oh)
+    return xin.with_base(base).netbuild(id, script=script, oh=oh, hosts=hosts)
