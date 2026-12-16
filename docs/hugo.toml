@@ -1,0 +1,19 @@
+baseURL = 'https://tyberiusprime.github.io/xinkit/'
+locale = 'en-us'
+title = 'xinkit documentation'
+theme = "hugo-book"
+
+[params]
+  BookSection = '/'
+  BookPortableLinks = true
+  BookRepo = 'https://github.com/TyberiusPrime/xinkit'
+
+# Below the page list: back to xin.
+[[menu.after]]
+  name = "xin documentation"
+  url = "https://tyberiusprime.github.io/xin/"
+  weight = 10
+
+# hugo-book's shortcodes (columns, tabs, …) emit raw HTML.
+[markup.goldmark.renderer]
+  unsafe = true

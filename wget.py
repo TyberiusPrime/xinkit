@@ -3,7 +3,7 @@
     data = fetch_wget(nixpkgs, "ref/genome", "https://example.org/files/genome.fa.gz")
 
 Some servers refuse curl (a 403, or no answer at all) but document wget, and answer it. A
-`fetch_wget` is a netbuild (D-83): wget from your nixpkgs, run in the sandbox with the network,
+`fetch_wget` is a netbuild: wget from your nixpkgs, run in the sandbox with the network,
 its output pinned in xin.lock on first download. Later builds use the pin without asking the
 server again; `xin lock update <id>` asks again, and fails if the content changed.
 
