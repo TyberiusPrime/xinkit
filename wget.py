@@ -71,7 +71,7 @@ def fetch_wget(
     filename: str | None = None,
     user_agent: str | None = None,
     headers: Mapping[str, str] | None = None,
-    unpack: Literal["none", "tar"] = "none",
+    unpack: Literal["none", "tar", "zip"] = "none",
     strip: int = 0,
     wget_args: Sequence[str] = (),
     oh: str | None = None,
@@ -81,8 +81,12 @@ def fetch_wget(
 
     `url`: one URL, or mirrors tried in order until one downloads. The output is a directory
     holding the file, named `filename` (default: the first URL's last path segment); in a script,
-    `{data.path("genome.fa.gz")}`. With `unpack="tar"` it holds the archive's contents instead,
-    `strip` leading directories removed (`strip=1` for a release tarball), as `xin.fetch`.
+    `{data.path("genome.fa.gz")}`.
+
+    `unpack`, as `xin.fetch`'s: `"none"` (the default) keeps the file as downloaded; `"tar"`
+    (any compression: gzip, xz, bzip2, zstd) and `"zip"` put the archive's contents in the
+    directory instead, with `strip` leading directories removed (`strip=1` for the usual
+    `tool-1.2/` top directory of a release archive).
 
     `user_agent` (default wget's own, `Wget/<version>`) and `headers` (`{"Referer": …}`) are
     sent to every mirror. `wget_args`: more of wget's options, as a list of arguments
@@ -95,12 +99,12 @@ def fetch_wget(
         )
     urls = _urls(url)
     name = _filename(urls, filename)
-    if unpack not in ("none", "tar"):
-        raise _checks.XinkitError(f"fetch_wget: unpack is 'none' or 'tar', not {unpack!r}")
+    if unpack not in ("none", "tar", "zip"):
+        raise _checks.XinkitError(f"fetch_wget: unpack is 'none', 'tar' or 'zip', not {unpack!r}")
     if isinstance(strip, bool) or not isinstance(strip, int) or strip < 0:  # pyright: ignore[reportUnnecessaryIsInstance]
         raise _checks.XinkitError(f"fetch_wget: strip is a number of directories (0, 1, …), not {strip!r}")
-    if strip and unpack != "tar":
-        raise _checks.XinkitError("fetch_wget: strip is for unpack=\"tar\"")
+    if strip and unpack == "none":
+        raise _checks.XinkitError("fetch_wget: strip is for unpack=\"tar\" or \"zip\"")
     if isinstance(wget_args, str) or not isinstance(wget_args, Sequence):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise _checks.XinkitError(f"fetch_wget: wget_args is a list of arguments, not {wget_args!r}")
 
@@ -119,14 +123,19 @@ def fetch_wget(
 
     flake = nixpkgs.flake if isinstance(nixpkgs, xin.Packages) else nixpkgs
     # One environment for everything the script runs (tar unpacks by what it finds on PATH).
+    # bsdtar (libarchive) only for zip: the others keep the recipe, and with it their pins.
+    tools = "bash coreutils wget gnutar gzip xz bzip2 zstd" + (" libarchive" if unpack == "zip" else "")
     base = flake.expr(
-        "/fetch_wget/tools",
-        'pkgs: pkgs.buildEnv { name = "fetch-wget"; paths = with pkgs; [ bash coreutils wget gnutar gzip xz bzip2 zstd ]; }',
+        "/fetch_wget/tools" + ("-zip" if unpack == "zip" else ""),
+        f'pkgs: pkgs.buildEnv {{ name = "fetch-wget"; paths = with pkgs; [ {tools} ]; }}',
     )
     q = shlex.quote
     tries = "".join(f"wget {' '.join(map(q, args))} -O /tmp/dl/{q(name)} {q(u)} && exit 0\n" for u in urls)
     if unpack == "tar":
         place = f"tar -xf /tmp/dl/{q(name)} --strip-components={strip} --no-same-owner --no-same-permissions\n"
+    elif unpack == "zip":
+        # bsdtar reads zip, and refuses entries outside the directory (absolute, ..).
+        place = f"bsdtar -xf /tmp/dl/{q(name)} --strip-components={strip} --no-same-owner\n"
     else:
         place = f"mv /tmp/dl/{q(name)} {q(name)}\n"
     script = (
