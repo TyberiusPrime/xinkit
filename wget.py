@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Mapping, Sequence
+import functools
 from typing import Literal
 
 import xin
@@ -121,14 +122,9 @@ def fetch_wget(
         args.append(f"--header={k}: {_line(v, f'fetch_wget: headers[{k!r}]')}")
     args += [_line(a, "fetch_wget: wget_args") for a in wget_args]
 
-    flake = nixpkgs.flake if isinstance(nixpkgs, xin.Packages) else nixpkgs
     # One environment for everything the script runs (tar unpacks by what it finds on PATH).
     # bsdtar (libarchive) only for zip: the others keep the recipe, and with it their pins.
-    tools = "bash coreutils wget gnutar gzip xz bzip2 zstd" + (" libarchive" if unpack == "zip" else "")
-    base = flake.expr(
-        "/fetch_wget/tools" + ("-zip" if unpack == "zip" else ""),
-        f'pkgs: pkgs.buildEnv {{ name = "fetch-wget"; paths = with pkgs; [ {tools} ]; }}',
-    )
+    base = _get_wget_tools(nixpkgs, unpack)
     q = shlex.quote
     tries = "".join(f"wget {' '.join(map(q, args))} -O /tmp/dl/{q(name)} {q(u)} && exit 0\n" for u in urls)
     if unpack == "tar":
@@ -146,3 +142,13 @@ def fetch_wget(
         + place
     )
     return xin.with_base(base).netbuild(id, script=script, oh=oh, hosts=hosts)
+
+@functools.cache
+def _get_wget_tools(nixpkgs, unpack):
+    flake = nixpkgs.flake if isinstance(nixpkgs, xin.Packages) else nixpkgs
+    tools = "bash coreutils wget gnutar gzip xz bzip2 zstd" + (" libarchive" if unpack == "zip" else "")
+    base = flake.expr(
+        "/fetch_wget/tools" + ("-zip" if unpack == "zip" else ""),
+        f'pkgs: pkgs.buildEnv {{ name = "fetch-wget"; paths = with pkgs; [ {tools} ]; }}',
+    )
+    return base
